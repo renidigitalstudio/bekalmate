@@ -24,19 +24,48 @@ async function saveUserPlanner(nextPlan){
 const days=["Senin","Selasa","Rabu","Kamis","Jumat"];
 let page="home",query="",category="Semua",modalId=null;
 function img(r){return r.img||`data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="600" height="420"><rect width="100%" height="100%" fill="#f3e5d8"/><circle cx="300" cy="190" r="115" fill="#e7c5a7"/><circle cx="300" cy="190" r="85" fill="#fff5df"/><text x="300" y="345" text-anchor="middle" font-family="Arial" font-size="25" fill="#795c49">${r.name}</text></svg>`)}`;}
-function login(){
+let authMode="login";
+function login(message=""){
  const configured=window.BEKALMATE_SUPABASE_URL && window.BEKALMATE_SUPABASE_ANON_KEY && window.supabase;
  if(!configured){
   $("#app").innerHTML=`<div class="login"><div class="logo">🥪</div><h2>BekalMate</h2><div class="notice">Konfigurasi Supabase belum tersedia. Periksa file supabase-config.js.</div></div>`;return;
  }
  if(!session.supabase) session.supabase=window.supabase.createClient(window.BEKALMATE_SUPABASE_URL,window.BEKALMATE_SUPABASE_ANON_KEY);
- $("#app").innerHTML=`<div class="login"><div class="logo">🥪</div><h2>Selamat datang di BekalMate</h2><p class="muted">Masuk menggunakan akun BekalMate.</p><label>Email</label><input id="email" type="email" autocomplete="username" placeholder="nama@email.com"><label>Kata sandi</label><input id="pass" type="password" autocomplete="current-password" placeholder="Kata sandi"><button class="btn" style="width:100%;margin-top:18px" id="loginBtn">Masuk</button><p class="muted" id="authMsg">Gunakan email dan password yang sudah didaftarkan.</p></div>`;
- $("#loginBtn").onclick=async()=>{const btn=$("#loginBtn"),msg=$("#authMsg");btn.disabled=true;btn.textContent="Memeriksa...";msg.textContent="";const {data,error}=await session.supabase.auth.signInWithPassword({email:$("#email").value.trim(),password:$("#pass").value});btn.disabled=false;btn.textContent="Masuk";if(error){msg.textContent="Login gagal: "+error.message;return;}await applyAuthUser(data.user);};
+ const registering=authMode==="register";
+ $("#app").innerHTML=`<div class="login"><div class="logo">🥪</div><h2>${registering?"Daftar BekalMate":"Selamat datang di BekalMate"}</h2><p class="muted">${registering?"Buat akun untuk mulai merencanakan bekal sekolah.":"Masuk menggunakan akun BekalMate."}</p>${registering?`<label>Nama lengkap</label><input id="fullName" type="text" autocomplete="name" placeholder="Nama lengkap">`:""}<label>Email</label><input id="email" type="email" autocomplete="username" placeholder="nama@email.com"><label>Kata sandi</label><input id="pass" type="password" autocomplete="${registering?"new-password":"current-password"}" placeholder="${registering?"Minimal 6 karakter":"Kata sandi"}"><button class="btn" style="width:100%;margin-top:18px" id="authBtn">${registering?"Daftar":"Masuk"}</button><button class="smallbtn" style="width:100%;margin-top:10px" id="switchAuth">${registering?"Sudah punya akun? Masuk":"Belum punya akun? Daftar di sini"}</button><p class="muted" id="authMsg">${message|| (registering?"Akun baru perlu disetujui Admin sebelum dapat digunakan.":"Gunakan email dan password yang sudah didaftarkan.")}</p></div>`;
+ $("#switchAuth").onclick=()=>{authMode=registering?"login":"register";login()};
+ $("#authBtn").onclick=async()=>{
+  const btn=$("#authBtn"),msg=$("#authMsg"),email=$("#email").value.trim(),password=$("#pass").value;
+  btn.disabled=true;btn.textContent=registering?"Mendaftarkan...":"Memeriksa...";msg.textContent="";
+  try{
+   if(registering){
+    const fullName=$("#fullName").value.trim();
+    if(!fullName)throw new Error("Nama lengkap wajib diisi.");
+    if(password.length<6)throw new Error("Kata sandi minimal 6 karakter.");
+    const {data,error}=await session.supabase.auth.signUp({email,password,options:{data:{full_name:fullName}}});
+    if(error)throw error;
+    if(data.session&&data.user){
+     msg.textContent="Pendaftaran berhasil. Akun menunggu persetujuan Admin.";
+     await session.supabase.auth.signOut();authMode="login";login("Pendaftaran berhasil. Silakan masuk setelah akun disetujui Admin.");
+    }else{
+     authMode="login";login("Pendaftaran berhasil. Periksa email untuk konfirmasi jika diminta. Setelah itu, tunggu persetujuan Admin sebelum masuk.");
+    }
+   }else{
+    const {data,error}=await session.supabase.auth.signInWithPassword({email,password});
+    if(error)throw error;
+    await applyAuthUser(data.user);
+   }
+  }catch(e){msg.textContent=(registering?"Pendaftaran gagal: ":"Login gagal: ")+e.message;btn.disabled=false;btn.textContent=registering?"Daftar":"Masuk";}
+ };
 }
 async function applyAuthUser(user){
  session.user=user;
- const {data,error}=await session.supabase.from("profiles").select("role").eq("id",user.id).maybeSingle();
- session.role=(!error&&data?.role==="admin")?"admin":"participant";
+ const {data,error}=await session.supabase.from("profiles").select("role,status").eq("id",user.id).maybeSingle();
+ if(error||!data){await session.supabase.auth.signOut();session.user=null;session.role="participant";currentPlanner={};authMode="login";login("Profil akun belum siap. Hubungi Admin BekalMate.");return;}
+ session.role=data.role==="admin"?"admin":"participant";
+ if(session.role!=="admin"&&data.status!=="approved"){
+  await session.supabase.auth.signOut();session.user=null;session.role="participant";currentPlanner={};authMode="login";login("Akun Anda masih menunggu persetujuan Admin. Silakan coba masuk kembali setelah disetujui.");return;
+ }
  await loadUserPlanner();
  await render();
 }
@@ -46,7 +75,7 @@ async function initAuth(){
  const {data:{session:authSession}}=await session.supabase.auth.getSession();
  if(authSession?.user) await applyAuthUser(authSession.user); else login();
  session.supabase.auth.onAuthStateChange((_event,newSession)=>{
-  if(newSession?.user){session.user=newSession.user;loadUserPlanner().then(()=>render());}else{session.user=null;session.role="participant";currentPlanner={};login();}
+  if(newSession?.user){applyAuthUser(newSession.user);}else{session.user=null;session.role="participant";currentPlanner={};login();}
  });
 }
 function shell(content){$("#app").innerHTML=`<div class="shell"><header class="top"><div class="brand"><div class="logo">🥪</div><div><h1>BekalMate</h1><small>School Lunch Planner</small></div></div><span class="demo">${session.role==='admin'?'ADMIN':'PESERTA'}</span></header><main>${content}<div class="footer">BekalMate · Rencana bekal lebih praktis setiap hari</div></main><nav class="nav"><div class="nav-inner">${[["home","⌂","Beranda"],["ideas","▦","Inspirasi"],["planner","▤","Planner"],["shopping","☷","Belanja"],["saved","♡","Favorit"],...(session.role==="admin"?[["admin","⚙","Kelola Resep"]]:[])].map(([p,i,n])=>`<button class="${page===p?"active":""}" data-page="${p}"><span class="ico">${i}</span>${n}</button>`).join("")}<button id="logout"><span class="ico">↪</span>Keluar</button></div></nav></div>`;document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{page=b.dataset.page;render()});$("#logout").onclick=async()=>{await session.supabase.auth.signOut();session.user=null;session.role="participant";currentPlanner={};login()}}
